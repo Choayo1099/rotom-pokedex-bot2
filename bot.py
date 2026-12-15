@@ -10,7 +10,6 @@ POKEAPI_BASE = "https://pokeapi.co"
 MAX_POKEMON_ID = 1025
 POST_INTERVAL_MINUTES = 45
 
-# Cloudflare等のボットブロックを回避するヘッダー
 HEADERS = {
     "Content-Type": "application/json",
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -31,7 +30,7 @@ def misskey_post(endpoint, payload):
     if not res.ok:
         print(f"APIエラー発生 [{res.status_code}] {url}: {res.text}")
         res.raise_for_status()
-    return res.json()
+    return res.json() if res.text else {}
 
 def should_post_now(my_id):
     notes = misskey_post("users/notes", {
@@ -129,9 +128,18 @@ def post_random_pokemon():
     print(f"投稿完了: No.{data['id']:04d} {data['name']}")
 
 def check_and_reply_mentions(my_id):
+    # 自分がすでに返信した相手のノートID一覧を取得して重複返信を防ぐ
+    my_recent_notes = misskey_post("users/notes", {
+        "userId": my_id,
+        "limit": 30,
+        "includeReplies": True,
+        "includeMyRenotes": False
+    })
+    replied_note_ids = {n["replyId"] for n in my_recent_notes if n.get("replyId")}
+
+    # 最近の通知を取得（未読・既読問わず直近20件をチェック）
     notifications = misskey_post("i/notifications", {
         "limit": 20,
-        "unreadOnly": True,
         "includeTypes": ["reply", "mention"]
     })
 
@@ -143,7 +151,12 @@ def check_and_reply_mentions(my_id):
         if not note:
             continue
 
+        # すでに返信済みの投稿ならスキップ
+        if note["id"] in replied_note_ids:
+            continue
+
         reply_to = note.get("reply")
+        # 自分の投稿への返信以外は無視
         if not reply_to or reply_to.get("userId") != my_id:
             continue
 
@@ -186,8 +199,6 @@ def check_and_reply_mentions(my_id):
                 "visibility": "home"
             })
             print(f"返信完了: {data['name']}")
-
-    misskey_post("notifications/mark-all-read", {})
 
 if __name__ == "__main__":
     me = misskey_post("i", {})
