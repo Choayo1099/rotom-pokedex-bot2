@@ -1,12 +1,20 @@
 import os
 import random
 import re
+from datetime import datetime, timezone
 import requests
 
 MISSKEY_URL = "https://torikago-suki.net"
 TOKEN = os.environ["MISSKEY_TOKEN"]
 POKEAPI_BASE = "https://pokeapi.co"
-MAX_POKEMON_ID = 1025  # 全国図鑑の最大数（必要に応じて調整）
+MAX_POKEMON_ID = 1025
+POST_INTERVAL_MINUTES = 45
+
+# Cloudflare等のボットブロックを回避するヘッダー
+HEADERS = {
+    "Content-Type": "application/json",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+}
 
 TYPE_MAP = {
     "normal": "ノーマル", "fire": "ほのお", "water": "みず", "electric": "でんき",
@@ -18,9 +26,31 @@ TYPE_MAP = {
 
 def misskey_post(endpoint, payload):
     payload["i"] = TOKEN
-    res = requests.post(f"{MISSKEY_URL}/{endpoint}", json=payload, timeout=15)
-    res.raise_for_status()
+    url = f"{MISSKEY_URL}/api/{endpoint}"
+    res = requests.post(url, json=payload, headers=HEADERS, timeout=15)
+    if not res.ok:
+        print(f"APIエラー発生 [{res.status_code}] {url}: {res.text}")
+        res.raise_for_status()
     return res.json()
+
+def should_post_now(my_id):
+    notes = misskey_post("users/notes", {
+        "userId": my_id,
+        "limit": 1,
+        "includeReplies": False,
+        "includeMyRenotes": False
+    })
+
+    if not notes:
+        return True
+
+    last_created_str = notes[0]["createdAt"]
+    last_created = datetime.fromisoformat(last_created_str.replace("Z", "+00:00"))
+    now = datetime.now(timezone.utc)
+
+    elapsed_minutes = (now - last_created).total_seconds() / 60
+    print(f"前回投稿からの経過時間: {elapsed_minutes:.1f}分")
+    return elapsed_minutes >= POST_INTERVAL_MINUTES
 
 def get_japanese_name(url):
     res = requests.get(url, timeout=10).json()
@@ -30,25 +60,19 @@ def get_japanese_name(url):
     return "不明"
 
 def get_pokemon_data(poke_id):
-    p_data = requests.get(f"{POKEAPI_BASE}/pokemon/{poke_id}", timeout=10).json()
-    s_data = requests.get(f"{POKEAPI_BASE}/pokemon-species/{poke_id}", timeout=10).json()
+    p_data = requests.get(f"{POKEAPI_BASE}/api/v2/pokemon/{poke_id}", timeout=10).json()
+    s_data = requests.get(f"{POKEAPI_BASE}/api/v2/pokemon-species/{poke_id}", timeout=10).json()
 
-    # 日本語名
     ja_name = next(
         (n["name"] for n in s_data["names"] if n["language"]["name"] in ("ja-Hrkt", "ja")),
         p_data["name"]
     )
-
-    # 分類（〇〇ポケモン）
     genus = next(
         (g["genus"] for g in s_data["genera"] if g["language"]["name"] in ("ja-Hrkt", "ja")),
         "なぞのポケモン"
     )
-
-    # タイプ
     types = [TYPE_MAP.get(t["type"]["name"], t["type"]["name"]) for t in p_data["types"]]
 
-    # 特性・夢特性
     normal_abilities = []
     hidden_ability = "なし"
     for ab in p_data["abilities"]:
@@ -58,7 +82,6 @@ def get_pokemon_data(poke_id):
         else:
             normal_abilities.append(ab_name)
 
-    # 種族値
     stats = {s["stat"]["name"]: s["base_stat"] for s in p_data["stats"]}
     hp = stats["hp"]
     atk = stats["attack"]
@@ -68,7 +91,6 @@ def get_pokemon_data(poke_id):
     spe = stats["speed"]
     total = hp + atk + defn + spa + spd + spe
 
-    # 日本語の図鑑説明文（複数あればランダムに1つ）
     flavors = [
         f["flavor_text"].replace("\n", "").replace("\u3000", " ")
         for f in s_data["flavor_text_entries"]
@@ -104,13 +126,9 @@ def post_random_pokemon():
         "text": text,
         "visibility": "home"
     })
+    print(f"投稿完了: No.{data['id']:04d} {data['name']}")
 
-def check_and_reply_mentions():
-    # 自分自身のアカウント情報を取得
-    me = misskey_post("i", {})
-    my_id = me["id"]
-
-    # 未読通知を取得
+def check_and_reply_mentions(my_id):
     notifications = misskey_post("i/notifications", {
         "limit": 20,
         "unreadOnly": True,
@@ -126,11 +144,9 @@ def check_and_reply_mentions():
             continue
 
         reply_to = note.get("reply")
-        # 【必須機能5】自分の投稿への返信以外は無視
         if not reply_to or reply_to.get("userId") != my_id:
             continue
 
-        # 元の紹介投稿から図鑑Noを抽出
         match = re.search(r"No\.(\d{4})", reply_to.get("text", ""))
         if not match:
             continue
@@ -141,7 +157,6 @@ def check_and_reply_mentions():
 
         reply_text = None
 
-        # 【必須機能3】種族値の返信
         if "種族値を教えて" in user_text:
             hp, atk, defn, spa, spd, spe, total = data["stats"]
             reply_text = (
@@ -156,7 +171,6 @@ def check_and_reply_mentions():
                 f"バトルの参考にするロト〜！"
             )
 
-        # 【必須機能4】図鑑説明の返信
         elif "図鑑説明が欲しい" in user_text:
             reply_text = (
                 f"ピピッ！**{data['name']}**の図鑑説明を読み上げるロト！\n\n"
@@ -171,13 +185,15 @@ def check_and_reply_mentions():
                 "replyId": note["id"],
                 "visibility": "home"
             })
+            print(f"返信完了: {data['name']}")
 
-    # 確認した通知を既読にする
     misskey_post("notifications/mark-all-read", {})
 
 if __name__ == "__main__":
-    mode = os.environ.get("RUN_MODE", "both")
-    if mode in ("post", "both"):
+    me = misskey_post("i", {})
+    my_id = me["id"]
+
+    if should_post_now(my_id):
         post_random_pokemon()
-    if mode in ("reply", "both"):
-        check_and_reply_mentions()
+
+    check_and_reply_mentions(my_id)
