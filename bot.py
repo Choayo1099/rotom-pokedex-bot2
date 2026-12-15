@@ -28,7 +28,7 @@ def misskey_post(endpoint, payload):
     url = f"{MISSKEY_URL}/api/{endpoint}"
     res = requests.post(url, json=payload, headers=HEADERS, timeout=15)
     if not res.ok:
-        print(f"APIエラー発生 [{res.status_code}] {url}: {res.text}")
+        print(f"APIエラー [{res.status_code}] {url}: {res.text}")
         res.raise_for_status()
     return res.json() if res.text else {}
 
@@ -120,7 +120,6 @@ def post_random_pokemon():
         f"「種族値を教えて！」または「図鑑説明が欲しい！」と返信するロト〜！"
     )
 
-    # 【最重要】visibility を必ず "home" に指定
     misskey_post("notes/create", {
         "text": text,
         "visibility": "home"
@@ -128,7 +127,6 @@ def post_random_pokemon():
     print(f"投稿完了: No.{data['id']:04d} {data['name']}")
 
 def check_and_reply_mentions(my_id):
-    # 自分がすでに返信した相手のノートID一覧を取得して重複返信を防ぐ
     my_recent_notes = misskey_post("users/notes", {
         "userId": my_id,
         "limit": 30,
@@ -137,7 +135,6 @@ def check_and_reply_mentions(my_id):
     })
     replied_note_ids = {n["replyId"] for n in my_recent_notes if n.get("replyId")}
 
-    # 最近の通知を取得（未読・既読問わず直近20件をチェック）
     notifications = misskey_post("i/notifications", {
         "limit": 20,
         "includeTypes": ["reply", "mention"]
@@ -148,15 +145,10 @@ def check_and_reply_mentions(my_id):
 
     for notif in notifications:
         note = notif.get("note")
-        if not note:
-            continue
-
-        # すでに返信済みの投稿ならスキップ
-        if note["id"] in replied_note_ids:
+        if not note or note["id"] in replied_note_ids:
             continue
 
         reply_to = note.get("reply")
-        # 自分の投稿への返信以外は無視
         if not reply_to or reply_to.get("userId") != my_id:
             continue
 
@@ -192,7 +184,6 @@ def check_and_reply_mentions(my_id):
             )
 
         if reply_text:
-            # 【最重要】返信も必ず visibility: "home" に指定
             misskey_post("notes/create", {
                 "text": reply_text,
                 "replyId": note["id"],
