@@ -9,7 +9,7 @@ TOKEN = os.environ["MISSKEY_TOKEN"]
 POKEAPI_BASE = "https://pokeapi.co"
 MAX_POKEMON_ID = 1025
 POST_INTERVAL_MINUTES = 45
-REPLY_TIME_LIMIT_MINUTES = 25  # 25分以上前の古い通知には返信しない
+REPLY_TIME_LIMIT_MINUTES = 25
 
 HEADERS = {
     "Content-Type": "application/json",
@@ -128,7 +128,6 @@ def post_random_pokemon():
     print(f"投稿完了: No.{data['id']:04d} {data['name']}")
 
 def check_and_reply_mentions(my_id):
-    # 直近100件の自分の投稿から返信済みの相手ノートIDをすべて取得
     my_recent_notes = misskey_post("users/notes", {
         "userId": my_id,
         "limit": 100,
@@ -153,24 +152,16 @@ def check_and_reply_mentions(my_id):
             continue
 
         note_id = note["id"]
-        # 1. すでに返信済みならスキップ
-        if note_id in replied_note_ids:
+        if note_id in replied_note_ids or note.get("userId") == my_id:
             continue
 
-        # 2. 自分自身の投稿は無視
-        if note.get("userId") == my_id:
-            continue
-
-        # 3. 25分以上前の古い通知には返信しない（連投・過去遡り防止）
         created_str = note.get("createdAt")
         if created_str:
             created_at = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
-            age_minutes = (now - created_at).total_seconds() / 60
-            if age_minutes > REPLY_TIME_LIMIT_MINUTES:
+            if (now - created_at).total_seconds() / 60 > REPLY_TIME_LIMIT_MINUTES:
                 continue
 
         reply_to = note.get("reply")
-        # 自分の紹介投稿への返信以外は無視
         if not reply_to or reply_to.get("userId") != my_id:
             continue
 
@@ -211,7 +202,6 @@ def check_and_reply_mentions(my_id):
                 "replyId": note_id,
                 "visibility": "home"
             })
-            # 同じ実行内で重複しないよう即座に既読リストへ登録
             replied_note_ids.add(note_id)
             print(f"返信完了 ({note_id}): {data['name']}")
 
@@ -223,3 +213,4 @@ if __name__ == "__main__":
         post_random_pokemon()
 
     check_and_reply_mentions(my_id)
+
