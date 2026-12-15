@@ -1,0 +1,35 @@
+name: Rotom Pokedex Bot
+
+on:
+  schedule:
+    # 5分ごとに起動して返信を素早く返す
+    - cron: '*/5 * * * *'
+  workflow_dispatch: # 手動テスト実行用
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Bot
+        env:
+          MISSKEY_TOKEN: ${{ secrets.MISSKEY_TOKEN }}
+        run: |
+          # UNIX時間(分)を50で割った余りが0のタイミングだけ新規投稿する（厳密に50分ごと）
+          CURRENT_MIN=$(( $(date +%s) / 60 ))
+          if [ $(( CURRENT_MIN % 50 )) -lt 5 ]; then
+            export RUN_MODE="both"
+          else
+            export RUN_MODE="reply"
+          fi
+          python bot.py
