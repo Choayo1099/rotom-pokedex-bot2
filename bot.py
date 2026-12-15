@@ -1,0 +1,183 @@
+import os
+import random
+import re
+import requests
+
+MISSKEY_URL = "https://torikago-suki.net"
+TOKEN = os.environ["MISSKEY_TOKEN"]
+POKEAPI_BASE = "https://pokeapi.co"
+MAX_POKEMON_ID = 1025  # 全国図鑑の最大数（必要に応じて調整）
+
+TYPE_MAP = {
+    "normal": "ノーマル", "fire": "ほのお", "water": "みず", "electric": "でんき",
+    "grass": "くさ", "ice": "こおり", "fighting": "かくとう", "poison": "どく",
+    "ground": "じめん", "flying": "ひこう", "psychic": "エスパー", "bug": "むし",
+    "rock": "いわ", "ghost": "ゴースト", "dragon": "ドラゴン", "dark": "あく",
+    "steel": "はがね", "fairy": "フェアリー"
+}
+
+def misskey_post(endpoint, payload):
+    payload["i"] = TOKEN
+    res = requests.post(f"{MISSKEY_URL}/{endpoint}", json=payload, timeout=15)
+    res.raise_for_status()
+    return res.json()
+
+def get_japanese_name(url):
+    res = requests.get(url, timeout=10).json()
+    for name_entry in res.get("names", []):
+        if name_entry["language"]["name"] in ("ja-Hrkt", "ja"):
+            return name_entry["name"]
+    return "不明"
+
+def get_pokemon_data(poke_id):
+    p_data = requests.get(f"{POKEAPI_BASE}/pokemon/{poke_id}", timeout=10).json()
+    s_data = requests.get(f"{POKEAPI_BASE}/pokemon-species/{poke_id}", timeout=10).json()
+
+    # 日本語名
+    ja_name = next(
+        (n["name"] for n in s_data["names"] if n["language"]["name"] in ("ja-Hrkt", "ja")),
+        p_data["name"]
+    )
+
+    # 分類（〇〇ポケモン）
+    genus = next(
+        (g["genus"] for g in s_data["genera"] if g["language"]["name"] in ("ja-Hrkt", "ja")),
+        "なぞのポケモン"
+    )
+
+    # タイプ
+    types = [TYPE_MAP.get(t["type"]["name"], t["type"]["name"]) for t in p_data["types"]]
+
+    # 特性・夢特性
+    normal_abilities = []
+    hidden_ability = "なし"
+    for ab in p_data["abilities"]:
+        ab_name = get_japanese_name(ab["ability"]["url"])
+        if ab["is_hidden"]:
+            hidden_ability = ab_name
+        else:
+            normal_abilities.append(ab_name)
+
+    # 種族値
+    stats = {s["stat"]["name"]: s["base_stat"] for s in p_data["stats"]}
+    hp = stats["hp"]
+    atk = stats["attack"]
+    defn = stats["defense"]
+    spa = stats["special-attack"]
+    spd = stats["special-defense"]
+    spe = stats["speed"]
+    total = hp + atk + defn + spa + spd + spe
+
+    # 日本語の図鑑説明文（複数あればランダムに1つ）
+    flavors = [
+        f["flavor_text"].replace("\n", "").replace("\u3000", " ")
+        for f in s_data["flavor_text_entries"]
+        if f["language"]["name"] in ("ja-Hrkt", "ja")
+    ]
+    flavor_text = random.choice(flavors) if flavors else "データが見つからないロト〜！"
+
+    return {
+        "id": poke_id,
+        "name": ja_name,
+        "genus": genus,
+        "types": " / ".join(types),
+        "abilities": " / ".join(normal_abilities),
+        "hidden_ability": hidden_ability,
+        "stats": (hp, atk, defn, spa, spd, spe, total),
+        "flavor": flavor_text
+    }
+
+def post_random_pokemon():
+    poke_id = random.randint(1, MAX_POKEMON_ID)
+    data = get_pokemon_data(poke_id)
+
+    text = (
+        f"ザザッ！今日のポケモンデータを受信したロト！\n\n"
+        f"No.{data['id']:04d} **{data['name']}**（{data['genus']}）\n"
+        f"タイプ：{data['types']}\n\n"
+        f"もっと詳しく知りたいときは、この投稿に\n"
+        f"「種族値を教えて！」または「図鑑説明が欲しい！」と返信するロト〜！"
+    )
+
+    # 【最重要】visibility を必ず "home" に指定
+    misskey_post("notes/create", {
+        "text": text,
+        "visibility": "home"
+    })
+
+def check_and_reply_mentions():
+    # 自分自身のアカウント情報を取得
+    me = misskey_post("i", {})
+    my_id = me["id"]
+
+    # 未読通知を取得
+    notifications = misskey_post("i/notifications", {
+        "limit": 20,
+        "unreadOnly": True,
+        "includeTypes": ["reply", "mention"]
+    })
+
+    if not notifications:
+        return
+
+    for notif in notifications:
+        note = notif.get("note")
+        if not note:
+            continue
+
+        reply_to = note.get("reply")
+        # 【必須機能5】自分の投稿への返信以外は無視
+        if not reply_to or reply_to.get("userId") != my_id:
+            continue
+
+        # 元の紹介投稿から図鑑Noを抽出
+        match = re.search(r"No\.(\d{4})", reply_to.get("text", ""))
+        if not match:
+            continue
+
+        poke_id = int(match.group(1))
+        user_text = note.get("text", "")
+        data = get_pokemon_data(poke_id)
+
+        reply_text = None
+
+        # 【必須機能3】種族値の返信
+        if "種族値を教えて" in user_text:
+            hp, atk, defn, spa, spd, spe, total = data["stats"]
+            reply_text = (
+                f"ガガッ！**{data['name']}**のバトルデータだロト！\n\n"
+                f"【タイプ】{data['types']}\n"
+                f"【特性】{data['abilities']}\n"
+                f"【夢特性】{data['hidden_ability']}\n\n"
+                f"【種族値】\n"
+                f"HP：{hp} / 攻撃：{atk} / 防御：{defn}\n"
+                f"特攻：{spa} / 特防：{spd} / 素早さ：{spe}\n"
+                f"合計：{total}\n\n"
+                f"バトルの参考にするロト〜！"
+            )
+
+        # 【必須機能4】図鑑説明の返信
+        elif "図鑑説明が欲しい" in user_text:
+            reply_text = (
+                f"ピピッ！**{data['name']}**の図鑑説明を読み上げるロト！\n\n"
+                f"『{data['flavor']}』\n\n"
+                f"なかなか興味深い生態だロト〜！"
+            )
+
+        if reply_text:
+            # 【最重要】返信も必ず visibility: "home" に指定
+            misskey_post("notes/create", {
+                "text": reply_text,
+                "replyId": note["id"],
+                "visibility": "home"
+            })
+
+    # 確認した通知を既読にする
+    misskey_post("notifications/mark-all-read", {})
+
+if __name__ == "__main__":
+    mode = os.environ.get("RUN_MODE", "both")
+    if mode in ("post", "both"):
+        post_random_pokemon()
+    if mode in ("reply", "both"):
+        check_and_reply_mentions()
