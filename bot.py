@@ -9,7 +9,6 @@ TOKEN = os.environ["MISSKEY_TOKEN"]
 POKEAPI_BASE = "https://pokeapi.co"
 MAX_POKEMON_ID = 1025
 POST_INTERVAL_MINUTES = 45
-REPLY_TIME_LIMIT_MINUTES = 25
 
 HEADERS = {
     "Content-Type": "application/json",
@@ -83,12 +82,8 @@ def get_pokemon_data(poke_id):
             normal_abilities.append(ab_name)
 
     stats = {s["stat"]["name"]: s["base_stat"] for s in p_data["stats"]}
-    hp = stats["hp"]
-    atk = stats["attack"]
-    defn = stats["defense"]
-    spa = stats["special-attack"]
-    spd = stats["special-defense"]
-    spe = stats["speed"]
+    hp, atk, defn = stats["hp"], stats["attack"], stats["defense"]
+    spa, spd, spe = stats["special-attack"], stats["special-defense"], stats["speed"]
     total = hp + atk + defn + spa + spd + spe
 
     flavors = [
@@ -144,22 +139,15 @@ def check_and_reply_mentions(my_id):
     if not notifications:
         return
 
-    now = datetime.now(timezone.utc)
-
     for notif in notifications:
         note = notif.get("note")
         if not note:
             continue
 
         note_id = note["id"]
-        if note_id in replied_note_ids or note.get("userId") == my_id:
+        # 1. すでに返信済み、または自分の投稿、またはリアクション（対応済み印）が付いていたらスキップ
+        if note_id in replied_note_ids or note.get("userId") == my_id or note.get("myReaction"):
             continue
-
-        created_str = note.get("createdAt")
-        if created_str:
-            created_at = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
-            if (now - created_at).total_seconds() / 60 > REPLY_TIME_LIMIT_MINUTES:
-                continue
 
         reply_to = note.get("reply")
         if not reply_to or reply_to.get("userId") != my_id:
@@ -202,6 +190,11 @@ def check_and_reply_mentions(my_id):
                 "replyId": note_id,
                 "visibility": "home"
             })
+            # 対応済みの目印としてリアクションを付ける（万が一100件から押し出されても再返信しない）
+            try:
+                misskey_post("notes/reactions/create", {"noteId": note_id, "reaction": "⚡"})
+            except Exception:
+                pass
             replied_note_ids.add(note_id)
             print(f"返信完了 ({note_id}): {data['name']}")
 
@@ -213,4 +206,3 @@ if __name__ == "__main__":
         post_random_pokemon()
 
     check_and_reply_mentions(my_id)
-
