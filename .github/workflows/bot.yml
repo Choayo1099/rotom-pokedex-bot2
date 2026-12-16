@@ -2,8 +2,8 @@ name: Rotom Pokedex Bot
 
 on:
   schedule:
-    # 毎時0分に自動実行（外部サイト不要・GitHub標準機能）
-    - cron: '0 * * * *'
+    # 混雑しやすい0分・30分を避け、毎時17分に自動実行
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 jobs:
