@@ -36,8 +36,8 @@ def should_post_now(my_id):
     notes = misskey_post("users/notes", {
         "userId": my_id,
         "limit": 1,
-        "includeReplies": False,
-        "includeMyRenotes": False
+        "withReplies": False,  # 正しいパラメータ名に修正
+        "withRenotes": False
     })
 
     if not notes:
@@ -123,11 +123,12 @@ def post_random_pokemon():
     print(f"投稿完了: No.{data['id']:04d} {data['name']}")
 
 def check_and_reply_mentions(my_id):
+    # 直近100件の自分のノート（返信含む）を取得して二重返信を防止
     my_recent_notes = misskey_post("users/notes", {
         "userId": my_id,
         "limit": 100,
-        "includeReplies": True,
-        "includeMyRenotes": False
+        "withReplies": True,  # 正しいパラメータ名に修正
+        "withRenotes": False
     })
     replied_note_ids = {n["replyId"] for n in my_recent_notes if n.get("replyId")}
 
@@ -145,8 +146,15 @@ def check_and_reply_mentions(my_id):
             continue
 
         note_id = note["id"]
-        # 1. すでに返信済み、または自分の投稿、またはリアクション（対応済み印）が付いていたらスキップ
-        if note_id in replied_note_ids or note.get("userId") == my_id or note.get("myReaction"):
+        user = note.get("user") or {}
+
+        # 1. すでに返信済み・自分の投稿・他のbot・リアクション済み（対応済み印）ならスキップ
+        if (
+            note_id in replied_note_ids
+            or note.get("userId") == my_id
+            or user.get("isBot")
+            or note.get("myReaction")
+        ):
             continue
 
         reply_to = note.get("reply")
@@ -159,11 +167,10 @@ def check_and_reply_mentions(my_id):
 
         poke_id = int(match.group(1))
         user_text = note.get("text", "")
-        data = get_pokemon_data(poke_id)
-
         reply_text = None
 
         if "種族値を教えて" in user_text:
+            data = get_pokemon_data(poke_id)
             hp, atk, defn, spa, spd, spe, total = data["stats"]
             reply_text = (
                 f"ガガッ！**{data['name']}**のバトルデータだロト！\n\n"
@@ -178,6 +185,7 @@ def check_and_reply_mentions(my_id):
             )
 
         elif "図鑑説明が欲しい" in user_text:
+            data = get_pokemon_data(poke_id)
             reply_text = (
                 f"ピピッ！**{data['name']}**の図鑑説明を読み上げるロト！\n\n"
                 f"『{data['flavor']}』\n\n"
@@ -185,16 +193,18 @@ def check_and_reply_mentions(my_id):
             )
 
         if reply_text:
+            # 先に対応済み印のリアクションを付ける（リアクション失敗時は返信しない）
+            try:
+                misskey_post("notes/reactions/create", {"noteId": note_id, "reaction": "⚡"})
+            except Exception as e:
+                print(f"リアクション失敗のためスキップ ({note_id}): {e}")
+                continue
+
             misskey_post("notes/create", {
                 "text": reply_text,
                 "replyId": note_id,
                 "visibility": "home"
             })
-            # 対応済みの目印としてリアクションを付ける（万が一100件から押し出されても再返信しない）
-            try:
-                misskey_post("notes/reactions/create", {"noteId": note_id, "reaction": "⚡"})
-            except Exception:
-                pass
             replied_note_ids.add(note_id)
             print(f"返信完了 ({note_id}): {data['name']}")
 
